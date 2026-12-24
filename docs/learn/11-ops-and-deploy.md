@@ -104,9 +104,10 @@ library, so nothing else changed. Its data lives in a new `storagedata` volume �
 
 **Supply chain.** Both audits fail the build on a known-vulnerable dependency, and
 `.github/dependabot.yml` opens weekly grouped update PRs (pip, npm, Actions, base images) that
-this same CI vets. The document parsers (pypdf, Pillow, python-docx, openpyxl) matter most —
-they parse files attackers choose — and `tests/test_extractors.py` builds real PDF/DOCX/XLSX/
-image files in memory so bumping them is safe. Backend images install **CPU** PyTorch first
+this same CI vets. The document parsers (pypdf, python-docx, openpyxl) matter most —
+they parse files attackers choose — and `tests/test_extractors.py` builds real PDF/DOCX/XLSX
+files in memory so bumping them is safe. Images are decoded by the system `tesseract` package
+(updated with the base image), not by a Python library. Backend images install **CPU** PyTorch first
 (`TORCH_INDEX_URL` build arg); PyPI's default Linux wheel is the CUDA build, several GB of NVIDIA
 libraries a CPU server never uses.
 

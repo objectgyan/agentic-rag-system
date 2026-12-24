@@ -1,8 +1,11 @@
 """Content extractors for all supported document types."""
 
 import io
+import re
+import struct
+import subprocess
 from dataclasses import dataclass
-from typing import List, Optional
+from typing import List, Optional, Tuple
 
 from app.core.llm_clients import openai_client
 
@@ -110,23 +113,107 @@ class HTMLExtractor:
         )
 
 
+# Uploads are untrusted: cap the decoded size tesseract is asked to handle (a small file can
+# declare an enormous image) and how long it may run.
+MAX_IMAGE_PIXELS = 178_956_970
+TESSERACT_TIMEOUT_SECONDS = 300
+
+# 0xFF followed by a marker code. Like libjpeg, this passes over stray bytes, fill bytes and FF 00.
+_JPEG_MARKER = re.compile(rb"\xff([^\x00\xff])")
+
+
+def _jpeg_size(data: bytes) -> Optional[Tuple[int, int]]:
+    position = 2
+    while match := _JPEG_MARKER.search(data, position):
+        marker, position = match[1][0], match.end()
+        if marker == 0x01 or 0xD0 <= marker <= 0xD7:  # markers without a length field
+            continue
+        if marker in (0xD8, 0xD9, 0xDA):  # a second image, or pixel data before any frame header
+            return None
+        if 0xC0 <= marker <= 0xCF and marker not in (0xC4, 0xC8, 0xCC):  # start of frame
+            height, width = struct.unpack_from(">HH", data, position + 3)
+            return width, height
+        position += struct.unpack_from(">H", data, position)[0]
+    return None
+
+
+def _webp_size(data: bytes) -> Optional[Tuple[int, int]]:
+    chunk = data[12:16]
+    if chunk == b"VP8 " and data[23:26] == b"\x9d\x01\x2a":  # lossy; the top two bits are scaling
+        width, height = struct.unpack_from("<HH", data, 26)
+        return width & 0x3FFF, height & 0x3FFF
+    if chunk == b"VP8L" and data[20:21] == b"\x2f":  # lossless: two 14-bit fields, minus one
+        bits = struct.unpack_from("<I", data, 21)[0]
+        return (bits & 0x3FFF) + 1, ((bits >> 14) & 0x3FFF) + 1
+    if chunk == b"VP8X" and len(data) >= 30:  # extended: 24-bit canvas size, minus one
+        return int.from_bytes(data[24:27], "little") + 1, int.from_bytes(data[27:30], "little") + 1
+    return None
+
+
+def _read_image_header(data: bytes) -> Tuple[str, int, int]:
+    """Return (format, width, height) of a PNG, JPEG or WebP without decoding it.
+
+    Anything else raises ValueError. That matters beyond the error message: tesseract treats input
+    it does not recognise as a list of file names to read.
+    """
+    size = None
+    try:
+        if data.startswith(b"\x89PNG\r\n\x1a\n") and data[12:16] == b"IHDR":
+            image_format, size = "PNG", struct.unpack_from(">II", data, 16)
+        elif data.startswith(b"\xff\xd8\xff"):
+            image_format, size = "JPEG", _jpeg_size(data)
+        elif data.startswith(b"RIFF") and data[8:12] == b"WEBP":
+            image_format, size = "WEBP", _webp_size(data)
+    except struct.error:  # truncated header
+        size = None
+    if not size or 0 in size:
+        raise ValueError("Not a readable PNG, JPEG or WebP image")
+    return image_format, size[0], size[1]
+
+
+def _has_webp_alpha(data: bytes) -> bool:
+    if data[12:16] == b"VP8X":
+        return bool(data[20] & 0x10)
+    return data[12:16] == b"VP8L" and bool(data[24] & 0x10)
+
+
+def _run(cmd: List[str], data: bytes) -> bytes:
+    """Run a system binary with the image on stdin and return its stdout."""
+    try:
+        result = subprocess.run(
+            cmd, input=data, capture_output=True, timeout=TESSERACT_TIMEOUT_SECONDS, check=True
+        )
+    except FileNotFoundError as e:
+        raise RuntimeError(f"OCR failed: the {cmd[0]} binary is not installed") from e
+    except subprocess.TimeoutExpired as e:
+        raise RuntimeError(f"OCR failed: {cmd[0]} exceeded {TESSERACT_TIMEOUT_SECONDS}s") from e
+    except subprocess.CalledProcessError as e:
+        detail = e.stderr.decode("utf-8", errors="replace").strip()
+        raise RuntimeError(f"OCR failed: {cmd[0]} exited with {e.returncode}: {detail}") from e
+    return result.stdout
+
+
+# tesseract ignores the alpha channel of a WebP (it does not for PNG), which turns dark text on a
+# transparent background into noise. ffmpeg re-encodes those as PNG first.
+_WEBP_TO_PNG = ["ffmpeg", "-v", "error", "-f", "webp_pipe", "-i", "pipe:0",
+                "-frames:v", "1", "-f", "image2pipe", "-c:v", "png", "pipe:1"]
+
+
 class ImageExtractor:
     """Extract text from images using OCR and optional vision models."""
 
     def extract(self, data: bytes) -> ExtractedContent:
-        import pytesseract
-        from PIL import Image
+        image_format, width, height = _read_image_header(data)
+        if width * height > MAX_IMAGE_PIXELS:
+            raise ValueError(f"Image is {width}x{height}, over the {MAX_IMAGE_PIXELS} pixel limit")
 
-        image = Image.open(io.BytesIO(data))
-        text = pytesseract.image_to_string(image)
+        if image_format == "WEBP" and _has_webp_alpha(data):
+            data = _run(_WEBP_TO_PNG, data)
+        text = _run(["tesseract", "stdin", "stdout"], data).decode("utf-8")
 
         return ExtractedContent(
             text=text.strip(),
-            metadata={
-                "width": image.width,
-                "height": image.height,
-                "format": image.format,
-            },
+            metadata={"width": width, "height": height, "format": image_format},
         )
 
     async def extract_with_vision(self, data: bytes) -> ExtractedContent:

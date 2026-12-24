@@ -35,12 +35,10 @@ httpx==0.28.1
 # --- Document extraction (these parse untrusted uploads: keep them current) ---
 numpy==1.26.4
 pandas==2.2.0
-pypdf==6.21.4
+pypdf==7.4.2
 python-docx==1.2.0
 openpyxl==3.1.5
 beautifulsoup4==4.12.3
-pytesseract==0.3.10
-Pillow==13.0.0
 pydub==0.25.1
 aiofiles==23.2.1
 
