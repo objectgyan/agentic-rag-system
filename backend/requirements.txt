@@ -40,7 +40,7 @@ python-docx==1.2.0
 openpyxl==3.1.5
 beautifulsoup4==4.12.3
 pydub==0.25.1
-aiofiles==23.2.1
+aiofiles==25.1.0
 
 # --- Observability ---
 prometheus-client==0.26.0
