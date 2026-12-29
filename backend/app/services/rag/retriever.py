@@ -1,6 +1,7 @@
 """Hybrid retriever: dense vector search + BM25 sparse search + re-ranking."""
 
 import logging
+import re
 from dataclasses import dataclass
 from typing import Dict, List, Optional
 
@@ -11,6 +12,9 @@ from app.core.config import settings
 from app.services.rag.embedder import EmbeddingService
 
 logger = logging.getLogger(__name__)
+
+# Quoted phrases and -excluded words are deliberate search syntax; anything else is a plain question.
+_SEARCH_SYNTAX = re.compile(r'"|(?:^|\s)-\w')
 
 # Cache the local cross-encoder per process — loading it pulls torch and is expensive.
 _local_reranker = None
@@ -131,10 +135,18 @@ class HybridRetriever:
         """Sparse keyword retrieval via Postgres full-text search.
 
         Ranks chunks with ``ts_rank`` over the GIN-indexed ``content_tsv`` column (migration 006),
-        instead of loading up to 1000 rows and scoring BM25 in-process. ``websearch_to_tsquery``
-        parses the user's words into a tsquery (tolerant of stopwords / punctuation); a query that
-        reduces to nothing simply matches nothing and sparse contributes zero to the fusion.
+        instead of loading up to 1000 rows and scoring BM25 in-process. A query that reduces to
+        nothing (only stopwords) matches nothing, and sparse contributes zero to the fusion.
+
+        Postgres joins the words of a query with AND, so a full question only matches a chunk that
+        contains every word of it, which is rare (docs/BENCHMARKS.md). Plain questions therefore match
+        on ANY word and rely on ranking; a query using quotes or -exclusions keeps its exact meaning.
         """
+        if _SEARCH_SYNTAX.search(query):
+            tsquery = "websearch_to_tsquery('english', :query)"
+        else:
+            # plainto_tsquery has already parsed and quoted every word, so this only swaps operators.
+            tsquery = "replace(plainto_tsquery('english', :query)::text, ' & ', ' | ')::tsquery"
         conditions = ["c.tenant_id = :tenant_id", "c.content_tsv @@ q.tsq"]
         params: dict = {"tenant_id": self.tenant_id, "query": query, "top_k": top_k}
         if collection_ids:
@@ -142,10 +154,11 @@ class HybridRetriever:
             params["collection_ids"] = collection_ids
 
         where_clause = " AND ".join(conditions)
+        # Rank option 1 divides by 1 + log(length), so long chunks don't win just by having more words.
         sql = f"""
-            WITH q AS (SELECT websearch_to_tsquery('english', :query) AS tsq)
+            WITH q AS (SELECT {tsquery} AS tsq)
             SELECT c.id, c.document_id, c.content, c.page_number, c.section_title,
-                   c.metadata_extra, ts_rank(c.content_tsv, q.tsq) AS score
+                   c.metadata_extra, ts_rank(c.content_tsv, q.tsq, 1) AS score
             FROM chunks c, q
             WHERE {where_clause}
             ORDER BY score DESC

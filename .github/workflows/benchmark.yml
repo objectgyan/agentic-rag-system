@@ -37,6 +37,7 @@ jobs:
       DATABASE_URL: postgresql+asyncpg://agentrag_app:agentrag_app@localhost:5432/agentrag
       DATABASE_SYNC_URL: postgresql://agentrag:agentrag@localhost:5432/agentrag
       APP_ENV: development
+      APP_DEBUG: "false"
       DEFAULT_EMBEDDING_MODEL: BAAI/bge-small-en-v1.5
       DEFAULT_EMBEDDING_DIMENSIONS: "384"
       LOCAL_RERANKER_MODEL: cross-encoder/ms-marco-MiniLM-L-6-v2

@@ -61,3 +61,25 @@ async def test_dense_search_passes_collection_filter_as_param():
 
     assert session.last_params["collection_ids"] == coll_ids
     assert session.last_params["top_k"] == 3
+
+
+async def _sparse_sql(query):
+    session = _CaptureSession()
+    retriever = HybridRetriever(db=session, tenant_id=str(uuid.uuid4()), embedding_service=_FakeEmbedder())
+    await retriever._sparse_search(query, collection_ids=None, top_k=5)
+    # The query text is always a bound parameter, whichever form is used.
+    assert session.last_params["query"] == query
+    assert query not in session.last_sql
+    return session.last_sql
+
+
+@pytest.mark.asyncio
+async def test_plain_question_matches_any_word():
+    sql = await _sparse_sql("How do long-term customers claim a refund?")
+    assert "plainto_tsquery" in sql and "' | '" in sql
+
+
+@pytest.mark.asyncio
+@pytest.mark.parametrize("query", ['"annual refund" policy', "refund -enterprise"])
+async def test_search_syntax_keeps_its_exact_meaning(query):
+    assert "websearch_to_tsquery" in await _sparse_sql(query)
