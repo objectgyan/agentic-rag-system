@@ -142,7 +142,7 @@ tenant where the right chunks compete with plausible wrong ones.
 >    answer each question).
 > 3. Run the harness. Now recall@5 will be < 1.0 — a number that can *move*.
 > 4. Toggle `--no-reranking`, or flip `use_hyde`, and re-run. Watch which metric changes. *That* is
->    the loop that makes you dangerous.
+>    the loop that improves retrieval.
 
 ## Where this goes next
 
@@ -152,8 +152,7 @@ tenant where the right chunks compete with plausible wrong ones.
 - **Bigger judges** — the LLM-as-judge is imperfect; spot-check ~10% by hand, and consider a stronger
   judge model than the one being evaluated.
 
-This closes item ① of the [Competitive Roadmap](../COMPETITIVE_ROADMAP.md). With a measurement loop in
-place, every later change — conversation memory, tracing, the custom reranker — becomes something you
+With a measurement loop in place, every later change — conversation memory, tracing, the custom reranker — becomes something you
 can *prove* helped.
 
 ---

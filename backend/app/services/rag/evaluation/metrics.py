@@ -4,7 +4,7 @@ No DB, no LLM, no I/O — each function takes a *ranked list of retrieved ids* (
 rank 1 = index 0) and a *set of relevant ids* (the human "gold" judgments) and returns a score
 in [0, 1]. That makes them fast, deterministic, and unit-testable in CI without any infrastructure.
 
-The vocabulary here is the language you'll use with technical folks:
+Terms:
 
 - **retrieved** — the ids the retriever returned, best-first.
 - **relevant**  — the ids a human judged correct (ground truth / gold).

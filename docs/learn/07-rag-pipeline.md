@@ -104,8 +104,7 @@ keyword search nails exact terms but misses paraphrases. So we do **both** and f
 2. **Sparse search — Postgres full-text search** — keyword relevance (the same idea as BM25, the
    algorithm search engines used before embeddings). Ranked with `ts_rank` over a GIN-indexed
    `content_tsv` column *in the database* (migration 006). An earlier version scored BM25 in Python
-   over ≤1000 loaded rows — moving it in-DB removed that scaling limit (see the [competitive
-   roadmap](../COMPETITIVE_ROADMAP.md) item ⑤).
+   over ≤1000 loaded rows — moving it in-DB removed that scaling limit.
 3. **Reciprocal Rank Fusion (RRF)** — combine the two ranked lists. Each item gets a score of
    `Σ weight / (k + rank)` across the lists; items ranked highly by *either* method bubble up.
    It's a simple, robust way to merge rankings without tuning score scales.
