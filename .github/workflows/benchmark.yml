@@ -1,0 +1,64 @@
+name: Retrieval benchmark
+
+# Real models, no API keys. Results land in the run's summary; published numbers: docs/BENCHMARKS.md
+on:
+  workflow_dispatch:
+  pull_request:
+    paths:
+      - backend/app/services/rag/retriever.py
+      - backend/app/services/rag/embedder.py
+      - backend/benchmarks/**
+      - docs/rls_recall_test.py
+      - .github/workflows/benchmark.yml
+
+permissions:
+  contents: read
+
+jobs:
+  retrieval:
+    name: Retrieval quality and tenant-filtered search
+    runs-on: ubuntu-latest
+    timeout-minutes: 45
+    defaults:
+      run:
+        working-directory: backend
+    services:
+      postgres:
+        image: pgvector/pgvector:pg16
+        env:
+          POSTGRES_USER: agentrag
+          POSTGRES_PASSWORD: agentrag
+          POSTGRES_DB: agentrag
+        ports: ["5432:5432"]
+        options: >-
+          --health-cmd "pg_isready -U agentrag"
+          --health-interval 5s --health-timeout 5s --health-retries 15
+    env:
+      DATABASE_URL: postgresql+asyncpg://agentrag_app:agentrag_app@localhost:5432/agentrag
+      DATABASE_SYNC_URL: postgresql://agentrag:agentrag@localhost:5432/agentrag
+      APP_ENV: development
+      DEFAULT_EMBEDDING_MODEL: BAAI/bge-small-en-v1.5
+      DEFAULT_EMBEDDING_DIMENSIONS: "384"
+      LOCAL_RERANKER_MODEL: cross-encoder/ms-marco-MiniLM-L-6-v2
+      EMBEDDING_CACHE_ENABLED: "false"
+    steps:
+      - uses: actions/checkout@v4
+      - uses: actions/setup-python@v5
+        with:
+          python-version: "3.11"
+          cache: pip
+          cache-dependency-path: backend/requirements.txt
+      - run: pip install torch --index-url https://download.pytorch.org/whl/cpu
+      - run: pip install -r requirements.txt
+      - run: alembic upgrade head
+      - name: Retrieval quality
+        run: |
+          set -o pipefail
+          python -m benchmarks.retrieval --questions 1000 --out report.json | tee retrieval.txt
+          { echo '## Retrieval quality'; python -c "import json; from benchmarks.retrieval import markdown; print(markdown(json.load(open('report.json'))))"; } >> "$GITHUB_STEP_SUMMARY"
+      - name: Small tenant search under row-level security
+        run: |
+          set -o pipefail
+          psql "$DATABASE_SYNC_URL" -c 'CREATE DATABASE rls_test'
+          python ../docs/rls_recall_test.py postgresql://agentrag:agentrag@localhost:5432/rls_test | tee rls.txt
+          { echo '## Small tenant search under row-level security'; echo '```'; cat rls.txt; echo '```'; } >> "$GITHUB_STEP_SUMMARY"
