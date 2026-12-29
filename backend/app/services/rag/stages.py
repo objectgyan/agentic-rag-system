@@ -10,6 +10,9 @@ A stage is three things:
 - ``applies(ctx)`` — whether it should run for this request (usually: is its option on?);
 - ``run(ctx)`` — mutate the shared ``QueryContext`` (rewrite the query, set/replace chunks, ...).
 
+Output stages (``OUTPUT_STAGES``) are the same kind of object, run after generation over
+``ctx.answer``; a ``fail_soft = False`` output stage that raises withholds the answer.
+
 ``fail_soft = True`` marks a stage as an *optional accelerator*: if it raises, the pipeline logs
 it, records the name in ``ctx.degraded`` and carries on with what it has (F12). Retrieval itself
 is not fail-soft — without it there is nothing to answer from.
@@ -25,6 +28,7 @@ import logging
 from dataclasses import dataclass, field
 from typing import TYPE_CHECKING, Any, Dict, List, Optional, Protocol, Sequence
 
+from app.services.rag.guardrails import WITHHELD_MESSAGE, Guard
 from app.services.rag.retriever import RetrievedChunk
 from app.services.rag.tracing import QueryTrace
 
@@ -54,6 +58,10 @@ class QueryOptions:
     trace: bool = False
     use_routing: bool = False
     boosts: Optional[List[dict]] = None
+    # Guardrails: each can only switch a check on (deployment settings are OR-ed in by ``Guard``).
+    redact_pii: bool = False
+    moderate: bool = False
+    verify_grounding: bool = False
 
 
 @dataclass
@@ -73,11 +81,20 @@ class QueryContext:
     summary: Optional[str] = None
     degraded: List[str] = field(default_factory=list)
     trace: QueryTrace = field(default_factory=QueryTrace)
+    # Set after generation; what output stages inspect and may rewrite.
+    answer: str = ""
     # Free-form scratch space for custom stages.
     extras: Dict[str, Any] = field(default_factory=dict)
+    guard: Guard = field(init=False)
 
     def __post_init__(self) -> None:
         self.search_query = self.search_query or self.query
+        self.guard = Guard(
+            redact_pii=self.opts.redact_pii,
+            moderate=self.opts.moderate,
+            verify_grounding=self.opts.verify_grounding,
+            degraded=self.degraded,
+        )
 
 
 class Stage(Protocol):
@@ -102,6 +119,31 @@ async def run_stages(stages: Sequence[Stage], ctx: QueryContext) -> None:
                 raise
             logger.warning("stage %r failed; continuing without it", stage.name, exc_info=True)
             ctx.degraded.append(stage.name)
+
+
+async def run_output_stages(stages: Sequence[Stage], ctx: QueryContext) -> None:
+    """Like ``run_stages`` but never raises: tokens are already spent and must still be metered, so
+    a ``fail_soft = False`` stage that errors withholds the answer instead."""
+    for stage in stages:
+        try:
+            if not stage.applies(ctx):
+                continue
+            with ctx.trace.span(f"stage.{stage.name}"):
+                await stage.run(ctx)
+        except Exception as exc:
+            # Class name only: an exception message can quote the text being checked.
+            logger.warning("output stage %r failed (%s)", stage.name, type(exc).__name__)
+            if stage.fail_soft:
+                ctx.degraded.append(stage.name)
+            else:
+                ctx.answer, ctx.hops = WITHHELD_MESSAGE, []
+                ctx.guard.withheld_by_error(stage.name)
+
+
+async def guard_context(ctx: QueryContext) -> None:
+    """Screen everything document-derived in the context. Repeating it is free and counts nothing twice."""
+    if ctx.guard.screens_input:
+        ctx.chunks, ctx.graph_facts = await ctx.guard.context(ctx.chunks, ctx.graph_facts)
 
 
 # ---------------------------------------------------------------------------------------------
@@ -155,7 +197,8 @@ class RetrieveStage:
         elif o.use_multi_hop:
             from app.services.rag.multihop import MultiHopRetriever
 
-            ctx.chunks, ctx.hops = await MultiHopRetriever(retriever, model=o.model).retrieve(
+            multihop = MultiHopRetriever(retriever, model=o.model, guard=ctx.guard.chunks)
+            ctx.chunks, ctx.hops = await multihop.retrieve(
                 ctx.query, collection_ids=o.collection_ids, top_k=o.top_k, max_hops=o.max_hops
             )
             if o.use_reranking and ctx.chunks:
@@ -212,6 +255,7 @@ class CompressStage:
     async def run(self, ctx: QueryContext) -> None:
         from app.services.rag.compressor import ContextualCompressor
 
+        await guard_context(ctx)  # also covers a custom stage list without the input guard
         ctx.chunks = await ContextualCompressor().compress(ctx.query, ctx.chunks)
 
 
@@ -228,6 +272,19 @@ class GraphStage:
         from app.services.rag.graph import GraphService
 
         ctx.graph_facts = await GraphService().query_facts(ctx.pipeline.db, ctx.query, ctx.opts.collection_ids)
+
+
+class InputGuardStage:
+    """Injection screening and PII redaction of chunks and graph facts, before a model reads them."""
+
+    name = "input_guard"
+    fail_soft = False
+
+    def applies(self, ctx: QueryContext) -> bool:
+        return ctx.guard.screens_input and bool(ctx.chunks or ctx.graph_facts)
+
+    async def run(self, ctx: QueryContext) -> None:
+        await guard_context(ctx)
 
 
 class MemoryStage:
@@ -251,9 +308,65 @@ RETRIEVAL_STAGES: List[Stage] = [
     HydeStage(),
     RetrieveStage(),
     BusinessRerankStage(),
-    CompressStage(),
     GraphStage(),
+    InputGuardStage(),  # before anything that feeds document text to a model
+    CompressStage(),
 ]
 
 #: The full default pre-generation pipeline.
 DEFAULT_STAGES: List[Stage] = [*RETRIEVAL_STAGES, MemoryStage()]
+
+
+# ---------------------------------------------------------------------------------------------
+# Output stages. ``may_change_answer`` tells streaming whether tokens must be held back; a stage
+# without it is assumed to change the answer. It is asked before there is an answer.
+# ---------------------------------------------------------------------------------------------
+
+
+class ModerationStage:
+    name = "moderation"
+    fail_soft = False
+
+    def applies(self, ctx: QueryContext) -> bool:
+        return ctx.guard.moderates
+
+    may_change_answer = applies
+
+    async def run(self, ctx: QueryContext) -> None:
+        ctx.answer, withheld = await ctx.guard.moderate(ctx.answer)
+        if withheld:
+            ctx.hops = []  # model-written text too
+
+
+class PIIRedactionStage:
+    name = "pii_redaction"
+    fail_soft = False
+
+    def applies(self, ctx: QueryContext) -> bool:
+        return ctx.guard.redacts
+
+    may_change_answer = applies
+
+    async def run(self, ctx: QueryContext) -> None:
+        ctx.answer = ctx.guard.redact(ctx.answer)
+        ctx.hops = [ctx.guard.redact(h) for h in ctx.hops]
+
+
+class GroundingStage:
+    """Report invalid ``[Source N]`` numbers (free) and, if asked, unsupported claims."""
+
+    name = "grounding"
+    fail_soft = True
+
+    def applies(self, ctx: QueryContext) -> bool:
+        return True
+
+    def may_change_answer(self, ctx: QueryContext) -> bool:
+        return False
+
+    async def run(self, ctx: QueryContext) -> None:
+        sources = ["\n".join(filter(None, (c.section_title, c.content))) for c in ctx.chunks]
+        await ctx.guard.ground(ctx.answer, sources)
+
+
+OUTPUT_STAGES: List[Stage] = [ModerationStage(), PIIRedactionStage(), GroundingStage()]

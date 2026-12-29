@@ -38,6 +38,10 @@ class QueryRequest(BaseModel):
     # Opt-in: attach a per-query execution trace (stage latencies, retrieved chunks + scores,
     # tokens, cost) to the response for debugging (item 3). A structured summary is always logged.
     trace: bool = False
+    # Guardrails. These only switch a check on; they never turn off a deployment setting.
+    redact_pii: bool = False
+    moderate: bool = False
+    verify_grounding: bool = False
     temperature: float = Field(default=0.1, ge=0, le=2)
 
 
@@ -70,6 +74,8 @@ class QueryResponse(BaseModel):
     trace: Optional[dict] = None
     # Classified query intent when use_routing=true (item 4); None otherwise.
     intent: Optional[str] = None
+    # What the guardrails found (rule names, ids, counts - never matched text); None if nothing.
+    safety: Optional[dict] = None
 
 
 class ConversationCreate(BaseModel):

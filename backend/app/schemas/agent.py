@@ -29,3 +29,4 @@ class AgentExecuteResponse(BaseModel):
     model_used: str
     total_tokens: int
     execution_time_ms: float
+    safety: Optional[dict] = None

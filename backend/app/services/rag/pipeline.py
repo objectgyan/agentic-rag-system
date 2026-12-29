@@ -1,9 +1,9 @@
 """The RAG pipeline: stages -> generate -> finalize, shared by blocking and streaming queries.
 
     ctx = QueryContext(...)                 # one request's state
-    run_stages(self.stages, ctx)            # route, HyDE, retrieve, re-rank, compress, graph, memory
+    run_stages(self.stages, ctx)            # route, HyDE, retrieve, re-rank, graph, guard, compress, memory
     answer = generate(ctx)                  # or generate_stream(ctx), token by token
-    finalize(ctx, answer)                   # citations, optional self-eval, trace, usage/billing
+    finalize(ctx, answer)                   # output guards, citations, self-eval, trace, usage/billing
 
 The stage list is the customization point (see ``stages.py``); everything else is the same for
 every request, so the streaming path gets every feature — and is billed — exactly like
@@ -23,11 +23,28 @@ from app.services.rag.embedder import EmbeddingService
 from app.services.rag.generator import GenerationService
 from app.services.rag.query_enhancer import QueryEnhancer
 from app.services.rag.retriever import HybridRetriever, RetrievedChunk
-from app.services.rag.stages import DEFAULT_STAGES, QueryContext, QueryOptions, Stage, run_stages
+from app.services.rag.stages import (
+    DEFAULT_STAGES,
+    OUTPUT_STAGES,
+    QueryContext,
+    QueryOptions,
+    Stage,
+    guard_context,
+    run_output_stages,
+    run_stages,
+)
 
 logger = logging.getLogger(__name__)
 
 _OPTION_NAMES = {f.name for f in fields(QueryOptions)}
+
+
+def _with_output_guards(stages: Sequence[Stage]) -> List[Stage]:
+    """Custom output stages run first, then the built-in guards in their fixed order, so that a custom
+    list can't drop a deployment's checks. A stage with a built-in's name replaces that built-in."""
+    by_name = {s.name: s for s in stages}
+    builtin = {s.name for s in OUTPUT_STAGES}
+    return [s for s in stages if s.name not in builtin] + [by_name.get(s.name, s) for s in OUTPUT_STAGES]
 
 
 class RAGPipeline:
@@ -39,6 +56,7 @@ class RAGPipeline:
         tenant_id: str,
         user_id: str,
         stages: Optional[Sequence[Stage]] = None,
+        output_stages: Optional[Sequence[Stage]] = None,
     ):
         self.db = db
         self.tenant_id = tenant_id
@@ -47,6 +65,7 @@ class RAGPipeline:
         self.retriever = HybridRetriever(db=db, tenant_id=tenant_id, embedding_service=self.embedder)
         self.query_enhancer = QueryEnhancer()
         self.stages: List[Stage] = list(stages if stages is not None else DEFAULT_STAGES)
+        self.output_stages: List[Stage] = _with_output_guards(output_stages or ())
 
     def _extract_cited_sources(self, answer: str) -> Set[int]:
         """Extract which [Source N] numbers were actually cited in the answer."""
@@ -63,6 +82,8 @@ class RAGPipeline:
         ctx = QueryContext(query=query, opts=QueryOptions(**options), pipeline=self, history=conversation_history)
         start = time.time()
         await run_stages(self.stages, ctx)
+        # Fail closed for custom stage lists (guard left out, or chunks added after it).
+        await guard_context(ctx)
         ctx.extras["retrieval_time_ms"] = (time.time() - start) * 1000
         # Trace (item 3): the context-building phase + the chunks it produced.
         ctx.trace.add_span("retrieve", ctx.extras["retrieval_time_ms"], n_chunks=len(ctx.chunks))
@@ -99,6 +120,10 @@ class RAGPipeline:
 
     async def _finalize(self, ctx: QueryContext, result: Dict[str, Any]) -> Dict[str, Any]:
         o = ctx.opts
+        # Output guards first: everything below sees only the answer that may be released.
+        ctx.answer = result["answer"]
+        await run_output_stages(self.output_stages, ctx)
+        result["answer"] = ctx.answer
         result["citations"] = await self._citations(ctx.chunks, result["answer"]) if o.include_citations else []
         result["retrieval_time_ms"] = ctx.extras["retrieval_time_ms"]
         result["hops"] = ctx.hops
@@ -118,6 +143,7 @@ class RAGPipeline:
                 logger.warning("RAG evaluation failed; returning answer without scores", exc_info=True)
                 ctx.degraded.append("evaluation")
         result["degraded"] = ctx.degraded
+        result["safety"] = ctx.guard.report()
 
         # Finalize the trace (item 3): usage + cost, a structured summary for every query, and the
         # full trace on the response only when requested.
@@ -168,8 +194,12 @@ class RAGPipeline:
         """Stream a RAG query: ``token`` events, then ``citations`` (if any), then one final ``done``.
 
         Runs the same stages and finalization as ``query()`` — including usage tracking.
+
+        If an output stage may change the answer, tokens are held back and the checked answer is
+        sent as one ``token`` event, so unchecked text never leaves the server.
         """
         ctx = await self._prepare(query, conversation_history, options)
+        buffered = any(getattr(s, "may_change_answer", lambda _: True)(ctx) for s in self.output_stages)
         result: Optional[Dict[str, Any]] = None
         start = time.time()
         async for event in self._generator(ctx).generate_stream(
@@ -181,13 +211,15 @@ class RAGPipeline:
         ):
             if event["type"] == "done":
                 result = {k: v for k, v in event.items() if k != "type"}
-            else:
+            elif not buffered:
                 yield event
         ctx.trace.add_span("generate", (time.time() - start) * 1000)
         if result is None:  # the provider stream ended without a final message
             return
 
         result = await self._finalize(ctx, result)
+        if buffered:
+            yield {"type": "token", "content": result["answer"]}
         if result["citations"]:
             yield {"type": "citations", "citations": result["citations"]}
         yield {
@@ -198,6 +230,7 @@ class RAGPipeline:
             "intent": result["intent"],
             "evaluation": result["evaluation"],
             "trace": result["trace"],
+            "safety": result["safety"],
         }
 
     async def _track_usage(

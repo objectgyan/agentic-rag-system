@@ -1,12 +1,15 @@
 """Application configuration loaded from environment variables."""
 
-from typing import Any, Dict, Optional
+from typing import Any, Dict, List, Literal, Optional, get_args
 
-from pydantic import model_validator
+from pydantic import Field, model_validator
 from pydantic_settings import BaseSettings, SettingsConfigDict
 
 DEFAULT_JWT_SECRET = "change-me-to-a-long-random-string"
 MIN_JWT_SECRET_LEN = 32
+
+
+PIIType = Literal["email", "phone", "credit_card", "us_ssn", "ca_sin", "iban"]
 
 
 class TierLimits:
@@ -136,6 +139,16 @@ class Settings(BaseSettings):
     conversation_recent_messages: int = 6
     conversation_token_budget: int = 1500
     conversation_summary_enabled: bool = True
+
+    # Guardrails (docs/learn/blocks/06-guardrails.md). A request can switch PII redaction, moderation
+    # and grounding on, never off. Injection screening of retrieved text is set only here.
+    guardrail_injection: Literal["off", "heuristic", "llm"] = "heuristic"
+    guardrail_injection_action: Literal["remove", "flag"] = "remove"
+    guardrail_pii: Literal["off", "redact"] = "off"
+    # Not empty: redaction that redacts nothing would look enabled.
+    guardrail_pii_types: List[PIIType] = Field(default=list(get_args(PIIType)), min_length=1)
+    guardrail_moderation: Literal["off", "llm"] = "off"
+    guardrail_grounding: Literal["off", "llm"] = "off"
 
     # Query embedding cache (competitive-phase item 5): cache query embeddings in Redis so a
     # repeated question skips the embedding API call. Keyed by (model, sha256(text)). Fail-soft.

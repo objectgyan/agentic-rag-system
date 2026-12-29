@@ -58,6 +58,9 @@ def _pipeline_options(req: QueryRequest) -> dict:
         trace=req.trace,
         use_routing=req.use_routing,
         boosts=req.boosts,
+        redact_pii=req.redact_pii,
+        moderate=req.moderate,
+        verify_grounding=req.verify_grounding,
     )
 
 
