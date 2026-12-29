@@ -1,9 +1,10 @@
-# Production-Grade Roadmap
+# Hardening Log
 
-This document is the plan of record for taking AgentRAG from "impressive demo" to "production grade."
-It is written for learning: every item explains the **problem** (with evidence), the **production
-lesson** behind it, the **fix**, and how to **verify** it. Each item has a stable ID (e.g. `F1`) so
-commits can reference it (`git commit -m "F1: enforce RLS via non-owner app role"`).
+> **This is a record of completed work.** Each "Problem" describes the code *before* its fix. For what
+> works today, how it is tested and what the known limits are, read [`STATUS.md`](STATUS.md).
+
+Every item explains the **problem** (with evidence), the **lesson** behind it, the **fix**, and how to
+**verify** it. Each has a stable ID (e.g. `F1`) that commits and code comments refer to.
 
 Status legend: ⬜ not started · 🟦 in progress · ✅ done · ⏭️ deferred
 
@@ -14,8 +15,8 @@ Status legend: ⬜ not started · 🟦 in progress · ✅ done · ⏭️ deferre
 1. **Correctness before features.** A multi-tenant system that can leak data is not "90% done," it is
    unshippable. We fix the isolation foundation before building anything on top of it.
 2. **Defense in depth.** Tenant isolation should hold at *two* layers: Postgres RLS (so a bug in app
-   code can't leak data) *and* explicit `tenant_id`/ownership filters in queries. Today only the second
-   layer actually works.
+   code can't leak data) *and* explicit `tenant_id`/ownership filters in queries. When this work
+   started, only the second layer worked.
 3. **Fail loud in dev, degrade gracefully in prod — but never silently.** Every swallowed exception is
    a future 3am incident with no logs.
 4. **Verify with the real stack.** You run Docker locally, so each item ends with a concrete command or
@@ -23,7 +24,7 @@ Status legend: ⬜ not started · 🟦 in progress · ✅ done · ⏭️ deferre
 
 ---
 
-## Audit summary (verified against source)
+## Starting audit (all findings since fixed)
 
 The initial multi-agent audit was useful but had two **false criticals** that I verified and corrected —
 worth internalizing, because both are classic RAG/Postgres traps:
@@ -36,19 +37,19 @@ worth internalizing, because both are classic RAG/Postgres traps:
 
 The real keystone issue the audit *missed*:
 
-- **RLS is currently inert.** The app connects to Postgres as `agentrag`, which **owns** the tables.
-  Postgres **exempts table owners from RLS** unless `FORCE ROW LEVEL SECURITY` is also set. So every RLS
-  policy in the migration is dead weight right now — isolation depends *entirely* on the app remembering
-  to add `tenant_id = ...` to every query. That is the bug class this whole phase exists to close.
+- **RLS had no effect at that point (fixed in F9).** The app connected to Postgres as `agentrag`, which
+  **owned** the tables, and Postgres **exempts table owners from RLS** unless `FORCE ROW LEVEL SECURITY`
+  is also set. Isolation depended *entirely* on the app remembering to add `tenant_id = ...` to every
+  query. That is the bug class Phase 0 closed.
 
 What's genuinely solid (do **not** rewrite): hybrid retrieval (dense + sparse keyword + RRF),
 HyDE/multi-query, the five chunking strategies, and citation filtering. These are real and
 well-built. *(Later note: the sparse side was upgraded from in-Python BM25 to in-DB Postgres
-full-text search — see the competitive roadmap item ⑤.)*
+full-text search, migration 006.)*
 
 ---
 
-## Phase 0 — Foundation (this pass)
+## Phase 0 — Foundation
 
 Ordered by dependency. Items 0.1 are safe and land first; the RLS enforcement (0.3) is the riskiest and
 lands only after the pieces it depends on are in place and tested.
@@ -215,11 +216,9 @@ upload → worker ingest → RAG query with citation) works under the restricted
 - ✅ A `tests/` suite (52 tests) covers the above; RLS integration tests run against the live DB. Broader
   coverage (CI, ruff/mypy, more units) is Phase 2.
 
-**Done in 14 commits on `production-hardening`, each tracing to an item ID. Ready for Phase 1.**
-
 ---
 
-## Later phases (sketch — detailed when we reach them)
+## Later phases
 
 ### Phase 1 — Complete the half-built features — ✅ DONE
 
@@ -271,15 +270,15 @@ real tools; `evaluate=true` returns RAG scores; web search is Tavily-or-honestly
   pure-ASGI middleware; X-Request-ID echoed). Verified: `[req=… tenant=…]` correlated across a request.
 - ✅ **O4** Production Docker: non-root backend (`appuser`) + frontend (nginx-unprivileged), `.dockerignore`
   for both, standalone `docker-compose.prod.yml` (no `--reload`, restart policies, celery healthcheck,
-  resource limits, internal-only datastores, `APP_ENV=production`). (Helm still not built — README should be
-  corrected to drop that claim, or add charts; tracked for later.)
+  resource limits, internal-only datastores, `APP_ENV=production`). (The Helm chart came later, in the
+  finishing pass below.)
 - ✅ **O5** Broadened coverage: RBAC matrix (admin/member/viewer) and RRF fusion, on top of existing
   chunker/auth/etc. tests. 73 tests total.
 
 **Remaining known follow-ups:** a deeper mypy pass. (Worker metrics exporter and Helm charts are now
 done — see the Finishing pass below.)
 
-### Phase 3 — The ambitious net-new features (the "AGI-adjacent" learning) — ✅ DONE (91 tests)
+### Phase 3 — Advanced retrieval and agents — ✅ DONE (91 tests)
 - ✅ **A1** Multi-hop / recursive retrieval (`use_multi_hop`): iterative retrieve→reason→retrieve, adaptive
   (0 hops when the first pass suffices), follow-ups surfaced in `QueryResponse.hops`. Verified live.
 - ✅ **A2** Contextual compression (`use_compression`): a cheap model distills each chunk to query-relevant
@@ -323,9 +322,3 @@ Completed the remaining bounded items + the architecture diagram:
 **Genuinely deferred (need external services / heavy ML deps — kept honest in the README):** OAuth2
 Google/GitHub SSO (provider apps + redirect infra), audio speaker diarization (pyannote + HF token),
 video frame extraction / scene detection (cv2 + vision), YAML-defined custom agents, deeper mypy.
-
-## Working agreement
-- I implement Phase 0 in small, explained commits, each referencing its item ID.
-- After each item (or small group), I'll give you the exact Docker/test commands to verify, and we
-  confirm before moving on.
-- We don't start Phase 1 until the Phase 0 exit criteria are green.

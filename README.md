@@ -1,5 +1,6 @@
 # AgentRAG — Multi-Tenant Agentic RAG Reference Implementation
 
+[![CI](https://github.com/objectgyan/agentic-rag-system/actions/workflows/ci.yml/badge.svg?branch=main)](https://github.com/objectgyan/agentic-rag-system/actions/workflows/ci.yml)
 [![License: MIT](https://img.shields.io/badge/License-MIT-blue.svg)](LICENSE)
 [![Python 3.11+](https://img.shields.io/badge/Python-3.11+-green.svg)](https://python.org)
 [![React 19](https://img.shields.io/badge/React-19-61DAFB.svg)](https://react.dev)
@@ -7,6 +8,8 @@
 [![Docker](https://img.shields.io/badge/Docker-Ready-2496ED.svg)](https://docker.com)
 
 > A multi-tenant agentic RAG platform I built to work through production RAG concerns end to end: Postgres row-level security for tenant isolation, hybrid retrieval, evaluation, and agent orchestration. Built with Claude Code as a pair programmer; the architecture and multi-tenancy design are mine. It runs locally and in Docker and hasn't yet been used in production by real users.
+>
+> **[What is tested, and what isn't →](docs/STATUS.md)** · Maintained by [Objectgyan](https://www.objectgyan.com).
 
 > 📚 **New to the stack?** The [**Learning Guide**](docs/learn/README.md) explains every component
 > from scratch (assuming a .NET background, not Python), with diagrams and a rebuild-it-yourself path.
@@ -64,7 +67,7 @@
 - **Multi-Agent**: Specialized agents (researcher, summarizer, analyst) with delegation
 
 ### Multi-Tenancy & Security
-- **Complete Tenant Isolation**: Row-level security in PostgreSQL
+- **Tenant Isolation**: Row-level security in PostgreSQL, tested in CI against a live database
 - **User-Level Privacy**: Private collections within tenants
 - **Auth**: JWT (access + refresh) _(OAuth2 Google/GitHub SSO: roadmap — config present, endpoints not yet implemented)_
 - **RBAC**: Admin, Member, Viewer roles with granular permissions
@@ -78,14 +81,14 @@
 - **Rate Limiting**: Tier-based (Free/Pro/Enterprise) with Redis, plus IP-keyed limits on auth
 - **Async Processing**: Celery workers for document ingestion
 - **Observability**: Structured logging with request/tenant correlation, custom Prometheus metrics, health checks
-- **Database Migrations**: Alembic with zero-downtime migrations
+- **Database Migrations**: Alembic, applied on backend startup
 - **Docker**: Full docker-compose stack (dev) + hardened `docker-compose.prod.yml`
 - **OpenAPI**: Auto-generated Swagger/ReDoc documentation
 
 > **Implementation status:** the advanced RAG/agentic features above (hybrid search, HyDE/multi-query,
 > multi-hop retrieval, contextual compression, knowledge-graph retrieval, multi-agent delegation,
 > evaluation) are implemented and opt-in per request. Items marked _(roadmap)_ are not yet built.
-> See [`docs/PRODUCTION_ROADMAP.md`](docs/PRODUCTION_ROADMAP.md) for the full, honest status.
+> See [`docs/STATUS.md`](docs/STATUS.md) for what is tested and the known limits.
 
 ---
 
@@ -346,12 +349,18 @@ The system automatically logs the following actions:
 ## 🔒 Multi-Tenancy & Security
 
 ### Data Isolation
-Every database query is scoped by `tenant_id` using PostgreSQL Row-Level Security:
+Tenant data (documents, chunks, collections, conversations, messages, API keys, audit logs, usage and
+graph edges) is scoped by `tenant_id` using PostgreSQL Row-Level Security:
 
 ```sql
-CREATE POLICY tenant_isolation ON documents
-  USING (tenant_id = current_setting('app.current_tenant')::uuid);
+CREATE POLICY tenant_isolation_documents ON documents
+  USING (tenant_id::text = current_setting('app.current_tenant', true));
+ALTER TABLE documents FORCE ROW LEVEL SECURITY;
 ```
+
+The app connects as `agentrag_app`, which doesn't own the tables, so the policies apply to it. With no
+tenant set, a query returns nothing. The `users` and `tenants` tables are read before a tenant is known
+(at login), so they have no policy and are scoped in application code.
 
 ### User-Level Privacy
 Collections can be set to `private` (owner-only), `shared` (org-wide), or `public`.

@@ -1,7 +1,8 @@
 # Architecture
 
 This reflects the **hardened** system (after Phases 0–3 and the frontend pass), not the
-original demo. See [`PRODUCTION_ROADMAP.md`](PRODUCTION_ROADMAP.md) for how it got here.
+original demo. See [`STATUS.md`](STATUS.md) for what is tested and the known limits, and the
+[hardening log](PRODUCTION_ROADMAP.md) for how it got here.
 
 ```mermaid
 flowchart TB
