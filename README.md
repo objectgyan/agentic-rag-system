@@ -53,7 +53,7 @@
 - **Business Re-ranking**: Pluggable metadata-signal re-ranker (blend relevance with manufacturer/popularity/… boosts)
 - **Conversation Memory**: Recent-window + token budget + running summary of older turns
 - **Observability**: Per-query trace (stage latencies, chunk scores, tokens, cost) + embedding cache
-- **Evaluation Harness**: Golden-set retrieval metrics (recall@k/MRR/nDCG) + LLM-as-judge faithfulness
+- **Evaluation Harness**: Golden-set retrieval metrics (recall@k/MRR/nDCG) + LLM-as-judge faithfulness. [Published retrieval benchmark](docs/BENCHMARKS.md)
 - **Citations**: Source attribution with exact passage highlighting
 
 ### Agentic AI

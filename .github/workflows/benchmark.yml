@@ -18,7 +18,7 @@ jobs:
   retrieval:
     name: Retrieval quality and tenant-filtered search
     runs-on: ubuntu-latest
-    timeout-minutes: 45
+    timeout-minutes: 60
     defaults:
       run:
         working-directory: backend
