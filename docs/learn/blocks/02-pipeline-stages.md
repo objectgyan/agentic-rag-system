@@ -35,18 +35,23 @@ working `search_query`, `chunks`, `intent`, `hops`, `graph_facts`, bounded `hist
 
 ```
 _prepare:   run_stages(self.stages, ctx)        # each stage auto-traced as "stage.<name>"
-              routing → hyde → retrieve → business_rerank → compression → graph → conversation_memory
+              routing → hyde → retrieve → business_rerank → graph → input_guard → compression → conversation_memory
 generate:   GenerationService.generate(...)     # or generate_stream(...) — same prompt builder
-_finalize:  citations (one query) → optional self-eval → trace + cost → usage row
+_finalize:  output stages (moderation → pii_redaction → grounding)
+              → citations (one query) → optional self-eval → trace + cost → usage row
 ```
 
 `query()` and `query_stream()` call the same `_prepare` and `_finalize`. Streaming emits
-`token` events, then `citations`, then one final `done` (with usage, degraded stages, intent, trace).
+`token` events, then `citations`, then one final `done` (with usage, degraded stages, intent, trace,
+safety). When an output stage may change the answer, the tokens are held back and the checked answer
+arrives as a single `token` event.
+
+The input guard and the output stages are the [safety block](06-guardrails.md).
 
 ## Fail-soft semantics
 
-Retrieval is the only `fail_soft = False` built-in — without it there's nothing to answer from.
-Everything else is an *accelerator*: if HyDE's LLM call fails, the query still runs on the raw
+Retrieval and the safety guards are the `fail_soft = False` built-ins — without retrieval there's
+nothing to answer from, and a guard must not be skipped. The rest are *accelerators*: if HyDE's LLM call fails, the query still runs on the raw
 question and the response says `"degraded": ["hyde"]`. This "degrade, don't die" rule (F12) is
 now enforced in exactly one place (`run_stages`) instead of eight copy-pasted `try/except` blocks.
 
@@ -74,7 +79,7 @@ stages.insert(stages.index(next(s for s in stages if s.name == "retrieve")) + 1,
 pipeline = RAGPipeline(db, tenant_id, user_id, stages=stages)
 ```
 
-Other stages clients ask for: PII redaction before generation, a "freshness" boost for news,
+Other stages clients ask for: a "freshness" boost for news,
 query translation for multilingual corpora, a cache lookup that short-circuits retrieval.
 
 Note `fail_soft`: choose it per stage, deliberately. An ACL or PII stage must **fail closed**

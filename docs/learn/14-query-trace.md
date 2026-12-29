@@ -71,7 +71,7 @@ Before any model work, `assert_model_allowed` checks that the tenant's tier may 
 ## 4. Into the pipeline — the stages
 
 `RAGPipeline.query()` runs an ordered list of **stages** (`stages.py`): route → HyDE → retrieve →
-business re-rank → compression → graph → conversation memory. Each checks whether its option is on;
+business re-rank → graph → input guard → compression → conversation memory. Each checks whether its option is on;
 optional ones **degrade gracefully** (a failed LLM call is logged into a `degraded` list, not fatal).
 The streaming endpoint runs exactly the same stages. (Design: [Building Block 2](blocks/02-pipeline-stages.md).)
 

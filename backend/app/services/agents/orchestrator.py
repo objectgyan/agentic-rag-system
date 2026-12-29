@@ -22,6 +22,7 @@ from sqlalchemy.ext.asyncio import AsyncSession
 from app.core.config import settings
 from app.llm import get_llm, tool_result_message
 from app.services.agents.tools import ToolRegistry
+from app.services.rag.guardrails import Guard
 from app.services.rag.retriever import HybridRetriever
 
 _BASE_INSTRUCTIONS = (
@@ -55,6 +56,14 @@ AGENT_SYSTEM_PROMPTS = {
 _MAX_OBSERVATION_CHARS = 8000
 
 
+def _safety(guard: Guard) -> Optional[Dict[str, Any]]:
+    """The guard's report; the agent response has no ``degraded`` field, so it goes in here."""
+    report = guard.report()
+    if guard.degraded:
+        report = {**(report or {}), "degraded": list(guard.degraded)}
+    return report
+
+
 class AgentOrchestrator:
     """Tool-using agent with multi-step reasoning."""
 
@@ -63,6 +72,8 @@ class AgentOrchestrator:
         self.tenant_id = tenant_id
         self.user_id = user_id
         self.depth = depth
+        # Set by a parent agent so that a sub-agent's findings land in the same report.
+        self.guard: Optional[Guard] = None
         self.retriever = HybridRetriever(db=db, tenant_id=tenant_id)
         self.tool_registry = ToolRegistry(
             db=db, tenant_id=tenant_id, retriever=self.retriever, user_id=user_id, depth=depth
@@ -82,14 +93,21 @@ class AgentOrchestrator:
         Events: ``step_start``, ``thought`` (text the model wrote alongside its tool calls),
         ``action`` / ``observation`` (one pair per tool call), then ``final_answer`` or
         ``max_steps_reached``. Events after a model call carry cumulative ``tokens`` /
-        ``input_tokens`` / ``output_tokens``.
+        ``input_tokens`` / ``output_tokens``; the last one also carries the answer and ``safety``.
+
+        Guardrails: the answer is moderated and PII-redacted; thoughts, tool inputs and tool
+        results are PII-redacted.
         """
+        guard = self.guard or Guard()
+        self.tool_registry.guard = guard
         llm = get_llm(model)
         system = AGENT_SYSTEM_PROMPTS.get(agent_type, AGENT_SYSTEM_PROMPTS["research"]) + _BASE_INSTRUCTIONS
         self.tool_registry.collection_ids = collection_ids
         specs = self.tool_registry.tool_specs(tools)
         messages: List[dict] = [{"role": "user", "content": task}]
         usage = {"tokens": 0, "input_tokens": 0, "output_tokens": 0}
+
+        last_thought = ""
 
         for step_num in range(1, max_steps + 1):
             yield {"type": "step_start", "step": step_num}
@@ -100,22 +118,34 @@ class AgentOrchestrator:
 
             if not resp.tool_calls:
                 answer = resp.text or ("I'm not able to help with that request." if resp.stop_reason == "refusal" else "")
-                yield {"type": "final_answer", "content": answer, **usage}
+                answer, _ = await guard.release(answer)
+                yield {"type": "final_answer", "content": answer, **usage, "safety": _safety(guard)}
                 return
 
-            yield {"type": "thought", "content": resp.text, **usage}
+            thought = guard.redact(resp.text)
+            last_thought = thought or last_thought
+            yield {"type": "thought", "content": thought, **usage}
             messages.append(resp.to_message())
             # Tools run one at a time on purpose: they share this request's AsyncSession, and an
             # SQLAlchemy session must not be used by concurrent coroutines. All results still go
             # back to the model together in the next turn.
             for call in resp.tool_calls:
-                yield {"type": "action", "tool": call.name, "input": call.arguments}
+                yield {"type": "action", "tool": call.name, "input": guard.redact_value(call.arguments)}
                 observation = await self.tool_registry.execute_tool(call.name, call.arguments)
-                observation = observation[:_MAX_OBSERVATION_CHARS]
+                observation = guard.redact(observation, "retrieved")[:_MAX_OBSERVATION_CHARS]
                 yield {"type": "observation", "tool": call.name, "content": observation}
                 messages.append(tool_result_message(call, observation))
 
-        yield {"type": "max_steps_reached", **usage}
+        answer, withheld = "Max steps reached. ", False
+        if last_thought:  # model-written text becomes the answer here, so check it like one
+            answer, withheld = await guard.release(answer + last_thought)
+        yield {
+            "type": "max_steps_reached",
+            "content": answer,
+            "withheld": withheld,
+            **usage,
+            "safety": _safety(guard),
+        }
 
     async def execute(
         self,
@@ -131,6 +161,7 @@ class AgentOrchestrator:
         steps: List[dict] = []
         thought = ""
         result = ""
+        safety = None
         usage = {"tokens": 0, "input_tokens": 0, "output_tokens": 0}
         async for ev in self.run(task, agent_type, collection_ids, model, max_steps, tools):
             usage = {k: ev.get(k, v) for k, v in usage.items()}
@@ -148,7 +179,7 @@ class AgentOrchestrator:
             elif ev["type"] == "observation":
                 steps[-1]["observation"] = ev["content"]
             elif ev["type"] == "final_answer":
-                result = ev["content"]
+                result, safety = ev["content"], ev["safety"]
                 steps.append({
                     "step_number": len(steps) + 1,
                     "thought": result,
@@ -157,8 +188,10 @@ class AgentOrchestrator:
                     "observation": None,
                 })
             elif ev["type"] == "max_steps_reached":
-                last = next((s["thought"] for s in reversed(steps) if s["thought"]), "")
-                result = "Max steps reached. " + last
+                result, safety = ev["content"], ev["safety"]
+                if ev["withheld"]:  # the same text must not come back inside the step trace
+                    for step in steps:
+                        step["thought"] = ""
         return {
             "result": result,
             "steps": steps,
@@ -166,6 +199,7 @@ class AgentOrchestrator:
             "total_tokens": usage["tokens"],
             "prompt_tokens": usage["input_tokens"],
             "completion_tokens": usage["output_tokens"],
+            "safety": safety,
         }
 
     async def execute_stream(

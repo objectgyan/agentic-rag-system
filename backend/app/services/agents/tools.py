@@ -7,6 +7,7 @@ from sqlalchemy.ext.asyncio import AsyncSession
 from app.core.config import settings
 from app.llm import ToolSpec, get_fast_llm
 from app.services.agents.safe_math import SafeMathError, evaluate_expression
+from app.services.rag.guardrails import Guard
 from app.services.rag.retriever import HybridRetriever
 
 
@@ -103,6 +104,8 @@ class ToolRegistry:
         self.retriever = retriever
         self.user_id = user_id
         self.depth = depth
+        # The run's guard, set by the orchestrator. Without one, deployment settings still apply.
+        self.guard: Optional[Guard] = None
 
     @classmethod
     def _tool_is_enabled(cls, name: str) -> bool:
@@ -167,6 +170,8 @@ class ToolRegistry:
         chunks = await self.retriever.retrieve(
             query=query, collection_ids=self.collection_ids, top_k=top_k
         )
+        # Screen whole chunks, before the cut below can split a match.
+        chunks = await (self.guard or Guard()).chunks(chunks)
 
         if not chunks:
             return "No relevant documents found."
@@ -222,10 +227,12 @@ class ToolRegistry:
         results = data.get("results", [])
         if not results:
             return f"No web results found for '{query}'."
-        lines = [
-            f"- {r.get('title', 'Untitled')}: {r.get('content', '')[:200]} ({r.get('url', '')})"
-            for r in results
-        ]
+        # Web pages are as untrusted as documents: screen them before the cut to 200 characters.
+        screened = await (self.guard or Guard()).screen([
+            (f"web_search:{i}", (str(r.get("title") or "Untitled"), str(r.get("content") or ""), str(r.get("url") or "")))
+            for i, r in enumerate(results)
+        ])
+        lines = [f"- {title}: {content[:200]} ({url})" for title, content, url in filter(None, screened)]
         return f"Web results for '{query}':\n" + "\n".join(lines)
 
     async def _tool_summarize(self, params: dict) -> str:
@@ -274,6 +281,7 @@ class ToolRegistry:
         sub_agent = AgentOrchestrator(
             db=self.db, tenant_id=self.tenant_id, user_id=self.user_id, depth=self.depth + 1
         )
+        sub_agent.guard = self.guard
         # The sub-agent inherits the parent's authorized collection scope; without it, its
         # retrieval would search the whole tenant.
         result = await sub_agent.execute(

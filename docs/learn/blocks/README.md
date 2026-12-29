@@ -22,10 +22,11 @@ become *configuration and new adapters*, not a rewrite.
 | # | Block | Port | Shipped adapters | Read |
 |---|---|---|---|---|
 | 1 | **LLM provider** | `LLMProvider` | Anthropic (Claude), OpenAI, any OpenAI-compatible server (Azure, Ollama, vLLM, Groq…), Fake | [01](01-llm-provider.md) |
-| 2 | **Query pipeline** | `Stage` | route, HyDE, retrieve, business re-rank, compress, graph, memory | [02](02-pipeline-stages.md) |
+| 2 | **Query pipeline** | `Stage` | route, HyDE, retrieve, business re-rank, graph, input guard, compress, memory | [02](02-pipeline-stages.md) |
 | 3 | **Agent loop** | tools as `ToolSpec` + handlers | native tool-calling loop; retrieval, calculator, web search, summarize, compare, delegate | [03](03-agent-loop.md) |
 | 4 | **Retrieval** | `EmbeddingService`, `Reranker` | OpenAI / Cohere / local embeddings; Cohere / cross-encoder / metadata-boost rerankers | [04](04-retrieval-blocks.md) |
 | 5 | **Policy & metering** | `assert_model_allowed`, `record_usage` | tier model allowlists, per-call usage + cost rows | [05](05-policy-and-metering.md) |
+| 6 | **Safety & trust** | `screen`, `PIIDetector.find`, `Moderator`, `GroundingJudge` | heuristic + LLM injection screening, regex PII redaction, LLM moderation, citation grounding | [06](06-guardrails.md) |
 
 Earlier blocks — multi-tenancy/RLS, auth, ingestion — are covered in the main guide
 ([04](../04-multitenancy-and-rls.md), [05](../05-auth.md), [09](../09-async-ingestion.md)).
@@ -45,10 +46,8 @@ A typical first week, expressed as block decisions:
 
 ## Roadmap for the blocks
 
-This is phase 1 of the upgrade. Next phases add blocks with the same shape:
+Blocks 1–5 were phase 1 of the upgrade and block 6 phase 2. Next phases add blocks with the same shape:
 
-- **Phase 2 — Safety & trust:** a `Guardrail` stage family (prompt-injection screening of
-  retrieved text, PII redaction, citation-grounding verification).
 - **Phase 3 — Retrieval quality:** contextual retrieval, layout/table-aware parsing, agentic
   retrieval — each gated by the eval harness.
 - **Phase 4 — Integrations:** the pipeline exposed as an MCP server, OpenTelemetry/Langfuse trace

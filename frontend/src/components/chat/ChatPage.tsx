@@ -100,10 +100,14 @@ export default function ChatPage() {
         let citations: Citation[] = [];
         setMessages((prev) => [...prev, { role: 'assistant', content: '', isStreaming: true }]);
         const decoder = new TextDecoder();
+        // A network read can end mid-line (or mid-character): keep the unfinished line for the next read.
+        let pending = '';
         while (true) {
           const { done, value } = await reader.read();
           if (done) break;
-          for (const line of decoder.decode(value).split('\n')) {
+          const lines = (pending + decoder.decode(value, { stream: true })).split('\n');
+          pending = lines.pop() ?? '';
+          for (const line of lines) {
             if (!line.startsWith('data: ')) continue;
             const data = line.slice(6);
             if (data === '[DONE]') break;
@@ -119,7 +123,7 @@ export default function ChatPage() {
               } else if (parsed.type === 'citations') {
                 citations = parsed.citations;
               }
-            } catch { /* ignore partial frames */ }
+            } catch { /* ignore a malformed frame */ }
           }
         }
         setMessages((prev) => {
