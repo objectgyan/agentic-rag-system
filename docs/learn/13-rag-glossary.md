@@ -103,8 +103,8 @@ Scores a doc by query-term frequency, dampened by how common each term is. *Say 
 vector search was missing exact part numbers, so we added a keyword pass."
 
 **Postgres full-text search (`tsvector` / `ts_rank`)** — how this repo does sparse search **in the
-database**: a GIN-indexed `content_tsv` generated column, ranked with `ts_rank` over
-`websearch_to_tsquery` (migration 006). It replaced an earlier in-Python BM25 that loaded ≤1000 rows
+database**: a GIN-indexed `content_tsv` generated column, ranked with `ts_rank`
+(migration 006). Plain questions match on any word; quotes and -exclusions keep their exact meaning. It replaced an earlier in-Python BM25 that loaded ≤1000 rows
 per query — the same keyword idea, but indexed and scalable instead of scored in-process.
 
 **tsvector** — Postgres' built-in full-text search type; this repo's sparse search is a GIN-indexed
