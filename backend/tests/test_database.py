@@ -10,8 +10,9 @@ listener can re-apply it after a commit.
 import uuid
 
 import pytest
+from sqlalchemy import create_engine
 
-from app.core.database import _apply_tenant_on_begin, set_tenant_context
+from app.core.database import _apply_tenant_on_begin, set_tenant_context, sync_url
 
 
 class _FakeSession:
@@ -128,3 +129,15 @@ def test_after_begin_without_tenant_sets_nothing():
     _apply_tenant_on_begin(_FakeSession(), None, conn)
 
     assert conn.calls == []
+
+
+def test_sync_url_uses_the_installed_driver():
+    """SQLAlchemy 2.1 defaults to psycopg 3, which is not installed; creating the engine imports the driver."""
+    url = sync_url("postgresql://u:p@localhost/db")
+    assert url == "postgresql+psycopg2://u:p@localhost/db"
+    engine = create_engine(url)
+    assert engine.dialect.driver == "psycopg2"
+
+
+def test_sync_url_keeps_an_explicit_driver():
+    assert sync_url("postgresql+psycopg://u:p@localhost/db") == "postgresql+psycopg://u:p@localhost/db"

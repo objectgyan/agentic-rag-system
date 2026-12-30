@@ -13,10 +13,12 @@ config = context.config
 if config.config_file_name is not None:
     fileConfig(config.config_file_name)
 
-db_url = os.getenv("DATABASE_SYNC_URL", config.get_main_option("sqlalchemy.url"))
-config.set_main_option("sqlalchemy.url", db_url)
-
+from app.core.database import sync_url  # noqa: E402
 from app.models import Base  # noqa: E402
+
+db_url = os.getenv("DATABASE_SYNC_URL", config.get_main_option("sqlalchemy.url"))
+config.set_main_option("sqlalchemy.url", sync_url(db_url))
+
 target_metadata = Base.metadata
 
 

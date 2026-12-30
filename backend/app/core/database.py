@@ -20,6 +20,18 @@ engine = create_async_engine(
 )
 
 
+def sync_url(url: str) -> str:
+    """Name psycopg2 as the driver for a plain ``postgresql://`` URL (``DATABASE_SYNC_URL``).
+
+    Without a driver in the URL SQLAlchemy picks its default, and 2.1 changed that from
+    psycopg2, which we install, to psycopg 3, which we don't. The setting itself stays plain
+    because ``psql`` and the asyncpg rewrite in ``app/cli/embeddings.py`` need it that way.
+    """
+    if url.startswith("postgresql://"):
+        return url.replace("postgresql://", "postgresql+psycopg2://", 1)
+    return url
+
+
 class TenantSession(Session):
     """Sync session class behind every AsyncSession; re-applies the RLS tenant per transaction.
 
