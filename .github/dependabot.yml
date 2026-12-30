@@ -1,5 +1,7 @@
 # Weekly dependency PRs; CI (tests, audits, e2e) decides whether each is safe to merge.
-# Minor/patch bumps are grouped per ecosystem to keep the PR count low; majors arrive one by one.
+# Minor/patch bumps are grouped per ecosystem to keep the PR count low. Majors are ignored
+# everywhere: they are deliberate migrations, done by hand. The rules cover version updates only;
+# Dependabot security updates (a repo setting) would still propose a major if enabled.
 version: 2
 updates:
   - package-ecosystem: pip
@@ -8,6 +10,9 @@ updates:
     groups:
       python-minor:
         update-types: [minor, patch]
+    ignore:
+      - dependency-name: "*"
+        update-types: [version-update:semver-major]
 
   - package-ecosystem: npm
     directory: /frontend
@@ -16,14 +21,23 @@ updates:
       npm-minor:
         update-types: [minor, patch]
     ignore:
-      # Tailwind 4 replaces tailwind.config.js with CSS-first config: a deliberate migration.
-      - dependency-name: tailwindcss
+      - dependency-name: "*"
         update-types: [version-update:semver-major]
 
+  # Workflows pin actions by major tag (@v4), so new majors have to be picked up by hand.
   - package-ecosystem: github-actions
     directory: /
     schedule: { interval: weekly }
+    ignore:
+      - dependency-name: "*"
+        update-types: [version-update:semver-major]
 
   - package-ecosystem: docker
     directories: [/backend, /frontend]
     schedule: { interval: weekly }
+    ignore:
+      - dependency-name: "*"
+        update-types: [version-update:semver-major]
+      # A new Python release (3.11 -> 3.15) is a semver minor, but as breaking as a major.
+      - dependency-name: python
+        update-types: [version-update:semver-minor]
