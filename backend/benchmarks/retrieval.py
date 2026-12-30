@@ -30,7 +30,7 @@ from sqlalchemy import create_engine
 from sqlalchemy import text as sa_text
 
 from app.core.config import settings
-from app.core.database import AsyncSessionLocal, set_tenant_context
+from app.core.database import AsyncSessionLocal, set_tenant_context, sync_url
 from app.models.api_key import ApiKey  # noqa: F401  (registers the mapper relationships)
 from app.models.chunk import Chunk
 from app.models.collection import Collection
@@ -87,7 +87,7 @@ async def ingest(articles: list[dict]) -> tuple[str, list[tuple[str, str]]]:
                 cases += [(qa["question"], str(chunk.id)) for qa in paragraph["qas"]]
         await db.commit()
     # Planner statistics need the table owner, not the app role.
-    owner = create_engine(settings.database_sync_url, isolation_level="AUTOCOMMIT")
+    owner = create_engine(sync_url(settings.database_sync_url), isolation_level="AUTOCOMMIT")
     with owner.connect() as conn:
         conn.execute(sa_text("ANALYZE chunks"))
     owner.dispose()
