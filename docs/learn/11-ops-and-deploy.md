@@ -103,8 +103,8 @@ library, so nothing else changed. Its data lives in a new `storagedata` volume �
 `miniodata` volume can be copied over with any S3 tool (`rclone sync`, `aws s3 sync`).
 
 **Supply chain.** Both audits fail the build on a known-vulnerable dependency, and
-`.github/dependabot.yml` opens weekly grouped update PRs (pip, npm, Actions, base images) that
-this same CI vets. The document parsers (pypdf, python-docx, openpyxl) matter most —
+`.github/dependabot.yml` opens weekly minor/patch update PRs (pip, npm, Actions, base images) that
+this same CI vets; major versions are ignored there and upgraded by hand. The document parsers (pypdf, python-docx, openpyxl) matter most —
 they parse files attackers choose — and `tests/test_extractors.py` builds real PDF/DOCX/XLSX
 files in memory so bumping them is safe. Images are decoded by the system `tesseract` package
 (updated with the base image), not by a Python library. Backend images install **CPU** PyTorch first
